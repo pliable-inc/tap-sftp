@@ -42,9 +42,14 @@ def do_sync(config, catalog, state):
             LOGGER.info("%s: Skipping - not selected", stream_name)
             continue
 
+        schema_dict = stream.schema.to_dict()
+        if 'properties' not in schema_dict:
+            LOGGER.info("%s: Skipping - no schema properties found (no files available)", stream_name)
+            continue
+
         singer.write_state(state)
         key_properties = metadata.get(metadata.to_map(stream.metadata), (), "table-key-properties")
-        singer.write_schema(stream_name, stream.schema.to_dict(), key_properties)
+        singer.write_schema(stream_name, schema_dict, key_properties)
 
         LOGGER.info("%s: Starting sync", stream_name)
         counter_value = sync_stream(config, state, stream, sftp_client)
