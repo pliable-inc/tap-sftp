@@ -15,7 +15,8 @@ def get_row_iterators(iterable, options={}, infer_compression=False):
     """Accepts an interable, options and a flag to infer compression and yields
     csv.DictReader objects which can be used to yield CSV rows."""
     if infer_compression:
-        compressed_iterables = compression.infer(iterable, options.get('file_name'))
+        compressed_iterables = compression.infer(
+            iterable, options.get('file_name'), options.get('archive_entry_pattern'))
     for item in compressed_iterables:
         yield get_row_iterator(item, options=options)
 

@@ -1,5 +1,6 @@
 import os
 import re
+import shutil
 import stat
 import tempfile
 import time
@@ -31,6 +32,12 @@ class SFTPConnection():
         self.decrypted_file = None
         self.key = None
         self.transport = None
+        # Run-scoped download cache. Multiple streams can target the same
+        # remote file (e.g. a zip holding several CSVs, each routed to its own
+        # stream via archive_entry_pattern), so fetch each remote path once and
+        # reuse the local copy instead of re-downloading it per stream.
+        self._download_dir = None
+        self._downloaded = {}
 
         if private_key_file:
             key_path = os.path.expanduser(private_key_file)
@@ -77,6 +84,10 @@ class SFTPConnection():
         # decrypted files require an open file object, so close it
         if self.decrypted_file:
             self.decrypted_file.close()
+        # Best-effort cleanup of the run-scoped download cache.
+        if self._download_dir:
+            shutil.rmtree(self._download_dir, ignore_errors=True)
+            self._download_dir = None
 
     def match_files_for_table(self, files, table_name, search_pattern):
         LOGGER.info("Searching for files for table '%s', matching pattern: %s", table_name, table_pattern)
@@ -150,10 +161,13 @@ class SFTPConnection():
 
     def get_file_handle(self, f, decryption_configs=None):
         """ Takes a file dict {"filepath": "...", "last_modified": "..."} and returns a handle to the file. """
-        with tempfile.TemporaryDirectory() as tmpdirname:
-            sftp_file_path = f["filepath"]
-            local_path = f'{tmpdirname}/{os.path.basename(sftp_file_path)}'
-            if decryption_configs:
+        sftp_file_path = f["filepath"]
+
+        if decryption_configs:
+            # Encrypted files are handled per-call (no cross-stream cache): the
+            # gpg step writes a fresh decrypted artifact each time.
+            with tempfile.TemporaryDirectory() as tmpdirname:
+                local_path = f'{tmpdirname}/{os.path.basename(sftp_file_path)}'
                 LOGGER.info(f'Decrypting file: {sftp_file_path}')
                 # Getting sftp file to local, then reading it is much faster than reading it directly from the SFTP
                 self.sftp.get(sftp_file_path, local_path)
@@ -170,9 +184,26 @@ class SFTPConnection():
                 except FileNotFoundError:
                     raise Exception(f'Decryption of file failed: {sftp_file_path}')
                 return self.decrypted_file, decrypted_path
-            else:
-                self.sftp.get(sftp_file_path, local_path)
-                return open(local_path, 'rb')
+
+        # Plain files: download once per run and reuse across streams. Getting
+        # the sftp file to local, then reading it, is much faster than reading
+        # directly from the SFTP — and caching avoids re-fetching the same file
+        # (e.g. a shared zip) once per stream.
+        local_path = self._downloaded.get(sftp_file_path)
+        if local_path and os.path.exists(local_path):
+            LOGGER.info('Reusing already-downloaded file: %s', sftp_file_path)
+        else:
+            if self._download_dir is None:
+                self._download_dir = tempfile.mkdtemp(prefix='tap_sftp_')
+            # Index-prefix the local name so distinct remote paths that share a
+            # basename can't collide in the cache dir.
+            local_path = os.path.join(
+                self._download_dir,
+                f'{len(self._downloaded)}_{os.path.basename(sftp_file_path)}')
+            LOGGER.info('Downloading file: %s', sftp_file_path)
+            self.sftp.get(sftp_file_path, local_path)
+            self._downloaded[sftp_file_path] = local_path
+        return open(local_path, 'rb')
 
     def get_files_matching_pattern(self, files, pattern):
         """ Takes a file dict {"filepath": "...", "last_modified": "..."} and a regex pattern string, and returns
