@@ -43,6 +43,15 @@ def get_row_iterator(iterable, options=None):
         delimiter=options.get('delimiter', ',')
     )
 
+    # DictReader.fieldnames is None when the stream yields no lines at all --
+    # a zero-byte file, or one whose every line was consumed by skip_rows. That
+    # is legitimate input (e.g. a district's nightly extract for a product they
+    # don't use ships as an empty CSV), so treat it as a zero-row stream rather
+    # than crashing the whole tap. Returning early also skips the header checks
+    # below, which have nothing to check.
+    if reader.fieldnames is None:
+        return reader
+
     if 'sanitize_header' in options and options['sanitize_header']:
         reader.fieldnames = [sanitize_colname(col) for col in reader.fieldnames].copy()
 

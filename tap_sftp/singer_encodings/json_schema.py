@@ -48,6 +48,7 @@ def sample_file(conn, table_spec, f, sample_rate, max_records, config):
 
     readers = csv_handler.get_row_iterators(file_handle, options=opts, infer_compression=True)
 
+    reader = None
     for reader in readers:
         current_row = 0
         for row in reader:
@@ -65,8 +66,14 @@ def sample_file(conn, table_spec, f, sample_rate, max_records, config):
     empty_file = False
     if len(samples) == 0:
         empty_file = True
-        # Assumes all reader objects in readers have the same fieldnames
-        samples.append({name: None for name in reader.fieldnames})
+        # Assumes all reader objects in readers have the same fieldnames.
+        # fieldnames is None for a zero-byte / headerless file, and reader is
+        # still None when the archive yielded no matching entry at all. Either
+        # way there are no columns to offer, so leave the sample list empty
+        # instead of raising during discovery.
+        fieldnames = reader.fieldnames if reader is not None else None
+        if fieldnames:
+            samples.append({name: None for name in fieldnames})
 
     return (empty_file, samples)
 
